@@ -128,6 +128,7 @@ def _crop_to_portrait(clip):
     Strategy: scale DOWN to fit, then add padding if needed (never crop content).
     This preserves the full source video without zooming.
     """
+    from moviepy import ColorClip, CompositeVideoClip
     from moviepy.video.fx import Resize
 
     target_w = settings.output_width  # 1080
@@ -137,8 +138,9 @@ def _crop_to_portrait(clip):
     w, h = clip.size
     current_ratio = w / h
 
+    source = clip
+
     # Scale down to fit 1080×1920 while preserving aspect ratio
-    # Then resize to exact dimensions (padding will be added by ffmpeg if needed)
     if current_ratio > target_ratio:
         # Landscape → scale width to 1080, height scales proportionally down
         new_h = int(target_w / current_ratio)
@@ -147,6 +149,19 @@ def _crop_to_portrait(clip):
         # Portrait → scale height to 1920, width scales proportionally down
         new_w = int(target_h * current_ratio)
         clip = Resize((new_w, target_h)).apply(clip)
+
+    # Pad onto a black 1080×1920 canvas. Nothing downstream pads this frame, so
+    # without it a landscape source came out as 1080×607 instead of 9:16.
+    if tuple(clip.size) != (target_w, target_h):
+        background = ColorClip(size=(target_w, target_h), color=(0, 0, 0)).with_duration(
+            source.duration
+        )
+        padded = CompositeVideoClip(
+            [background, clip.with_position("center")], size=(target_w, target_h)
+        ).with_duration(source.duration)
+        if getattr(source, "audio", None) is not None:
+            padded = padded.with_audio(source.audio)
+        clip = padded
 
     return clip
 
@@ -397,7 +412,9 @@ def render_clip(
             audio_codec="aac",
             bitrate=mp_bitrate,
             audio_bitrate=settings.output_audio_bitrate,
-            ffmpeg_params=["-ar", str(settings.output_audio_samplerate)],
+            # yuv420p: MoviePy's default here is yuv444p, which QuickTime, phones
+            # and most social-media uploaders can't play.
+            ffmpeg_params=["-ar", str(settings.output_audio_samplerate), "-pix_fmt", "yuv420p"],
             threads=4,
             logger=None,  # suppress MoviePy's verbose progress bar
         )

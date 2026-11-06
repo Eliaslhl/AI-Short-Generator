@@ -38,6 +38,11 @@ def _routes_for(environment: str) -> set[str]:
     if environment == "production":
         # Exercise the secure production default: no implicit localhost origin.
         env.pop("FRONTEND_URL", None)
+        # database.py refuses to boot on SQLite when APP_ENVIRONMENT=production
+        # (see backend/database.py) — use a Postgres-shaped URL so this test's
+        # own env doesn't trip that guard. MIGRATE_ON_START=false above means
+        # no real connection is ever attempted.
+        env["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
     command = [
         sys.executable,
         "-c",
@@ -113,6 +118,9 @@ def test_production_requires_a_configured_session_hash_key():
     env = {**os.environ, "APP_ENVIRONMENT": "production"}
     env.pop("SESSION_HASH_KEY", None)
     env["FRONTEND_URL"] = "https://app.example.test"
+    # Postgres-shaped so backend/database.py's production-SQLite guard
+    # doesn't preempt the SESSION_HASH_KEY check this test targets.
+    env["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
     result = subprocess.run(
         [sys.executable, "-c", "import backend.main"],
         cwd=PROJECT_ROOT,
@@ -132,6 +140,8 @@ def test_production_rejects_weak_session_hash_keys():
             "APP_ENVIRONMENT": "production",
             "FRONTEND_URL": "https://app.example.test",
             "SESSION_HASH_KEY": secret,
+            # See test_production_requires_a_configured_session_hash_key.
+            "DATABASE_URL": "postgresql+asyncpg://test:test@localhost/test",
         }
         result = subprocess.run(
             [sys.executable, "-c", "import backend.main"],
@@ -142,6 +152,39 @@ def test_production_rejects_weak_session_hash_keys():
         )
         assert result.returncode != 0
         assert "SESSION_HASH_KEY" in result.stderr
+
+
+def test_production_refuses_to_boot_on_sqlite():
+    # SQLite has no real concurrent-write story, and this app runs multiple
+    # RQ workers in production — a missing/misconfigured DATABASE_URL must
+    # never silently fall back to SQLite outside development/test.
+    env = {**os.environ, "APP_ENVIRONMENT": "production"}
+    env.pop("DATABASE_URL", None)
+    result = subprocess.run(
+        [sys.executable, "-c", "import backend.database"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "DATABASE_URL" in result.stderr
+
+
+def test_production_boots_with_a_postgres_database_url():
+    env = {
+        **os.environ,
+        "APP_ENVIRONMENT": "production",
+        "DATABASE_URL": "postgresql+asyncpg://test:test@localhost/test",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", "import backend.database"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_development_accepts_documented_local_session_hash_key():
@@ -226,15 +269,54 @@ def test_login_error_does_not_return_connection_string_or_secret():
     assert "super-secret-test-value" not in str(error.value.detail)
 
 
-def test_health_is_public_and_contains_no_configuration():
+def test_health_is_public_and_reports_dependency_status_without_leaking_config(monkeypatch):
+    # /health verifies DB and Redis are actually reachable (audit P2 —
+    # a superficial healthcheck that always says "ok" can't detect an
+    # unreachable DB/queue). It's allowed to name which dependency it
+    # checked ("database", "redis") — that's status, not configuration —
+    # but must never leak a connection string, host, or credential.
+    # Redis itself is stubbed out: no external service in tests.
+    import redis as redis_module
+
+    monkeypatch.setattr(
+        redis_module, "from_url", lambda *a, **kw: type("_Ping", (), {"ping": lambda self: True})()
+    )
+
     from backend.main import app
 
     with TestClient(app) as client:
         response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
-    assert "database" not in response.text.lower()
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["checks"] == {"database": "ok", "redis": "ok"}
+    assert "sqlite" not in response.text.lower()
+    assert "://" not in response.text
+
+
+def test_health_reports_degraded_when_redis_is_unreachable(monkeypatch):
+    # Stub Redis as unreachable rather than relying on none being present in
+    # the environment (a locally-running Redis would make this test flaky).
+    # The previous (pre-audit-fix) /health always returned 200 "ok"
+    # regardless — this is the regression this endpoint now has to catch.
+    import redis as redis_module
+
+    def _raise(*_a, **_kw):
+        raise redis_module.exceptions.ConnectionError("simulated: no Redis")
+
+    monkeypatch.setattr(redis_module, "from_url", _raise)
+
+    from backend.main import app
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["checks"]["database"] == "ok"
+    assert body["checks"]["redis"].startswith("error:")
 
 
 def test_log_filter_redacts_simulated_credentials():

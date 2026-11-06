@@ -380,7 +380,15 @@ def test_service_masks_tokens_in_logs_and_callers_can_roll_back_after_db_error(s
 
 
 def test_production_requires_a_distinct_strong_session_hash_key():
-    base_env = {**os.environ, "APP_ENVIRONMENT": "production"}
+    base_env = {
+        **os.environ,
+        "APP_ENVIRONMENT": "production",
+        # backend.models.user imports backend.database, which refuses to
+        # boot on SQLite when APP_ENVIRONMENT=production (see
+        # backend/database.py) — use a Postgres-shaped URL so this test's
+        # own env doesn't trip that guard before reaching the check below.
+        "DATABASE_URL": "postgresql+asyncpg://test:test@localhost/test",
+    }
     for value in ("", "dev-session-hash-key", "short-key"):
         env = {**base_env, "SESSION_HASH_KEY": value}
         result = subprocess.run(

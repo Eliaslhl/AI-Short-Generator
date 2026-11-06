@@ -42,12 +42,33 @@ from backend.auth.origin_policy import CanonicalCORSMiddleware  # noqa: E402
 from backend.auth.session_cookie import allowed_origins, validate_session_cookie_configuration  # noqa: E402
 from backend.services.session_service import validate_session_hash_key  # noqa: E402
 from backend.api.advanced_routes import advanced_router  # noqa: E402
-from backend.database import create_tables  # noqa: E402
+from backend.database import create_tables, engine  # noqa: E402
+from backend.queue.redis_queue import REDIS_URL  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 
 # ──────────────────────────────────────────────
 #  Logging
 # ──────────────────────────────────────────────
 logger = logging.getLogger(__name__)
+
+# ──────────────────────────────────────────────
+#  Error tracking (Sentry) — opt-in via SENTRY_DSN
+# ──────────────────────────────────────────────
+_sentry_dsn = os.getenv("SENTRY_DSN", "")
+if _sentry_dsn:
+    import sentry_sdk
+
+    sentry_sdk.init(
+        dsn=_sentry_dsn,
+        environment=settings.app_environment,
+        # Off by default: performance tracing has a per-request cost and
+        # isn't needed just to get exception reporting. Opt in explicitly.
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0")),
+        send_default_pii=False,
+    )
+    logger.info("Sentry error tracking enabled (environment=%s)", settings.app_environment)
+else:
+    logger.info("SENTRY_DSN not set — error tracking disabled")
 
 # ──────────────────────────────────────────────
 #  Security Headers Middleware
@@ -213,8 +234,46 @@ async def favicon():
 
 @app.get("/health", include_in_schema=False)
 async def health():
-    """Health check endpoint for Railway / Render / load balancers."""
-    return JSONResponse({"status": "ok"})
+    """Health check endpoint for Railway / Render / load balancers.
+
+    Actually verifies DB and Redis are reachable — a process that's alive
+    but can't reach either dependency isn't a healthy backend, and should
+    be reported as such rather than an unconditional 200.
+    """
+    checks: dict[str, str] = {}
+    healthy = True
+
+    try:
+        async def _check_db():
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+
+        await asyncio.wait_for(_check_db(), timeout=3)
+        checks["database"] = "ok"
+    except Exception as exc:
+        healthy = False
+        checks["database"] = f"error: {type(exc).__name__}"
+        logger.error("Health check: database unreachable: %s", exc)
+
+    try:
+        def _ping_redis():
+            import redis
+
+            client = redis.from_url(REDIS_URL, socket_connect_timeout=3, socket_timeout=3)
+            return client.ping()
+
+        await asyncio.wait_for(asyncio.to_thread(_ping_redis), timeout=3)
+        checks["redis"] = "ok"
+    except Exception as exc:
+        healthy = False
+        checks["redis"] = f"error: {type(exc).__name__}"
+        logger.error("Health check: redis unreachable: %s", exc)
+
+    status_code = 200 if healthy else 503
+    return JSONResponse(
+        {"status": "ok" if healthy else "degraded", "checks": checks},
+        status_code=status_code,
+    )
 
 
 # ──────────────────────────────────────────────

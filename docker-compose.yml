@@ -93,7 +93,7 @@ services:
         condition: service_healthy
     networks:
       - videoshort_network
-    command: rq worker
+    command: python -m backend.queue.worker_entrypoint worker
 
   # RQ Worker 2 (optional - for parallel processing)
   worker_2:
@@ -116,7 +116,7 @@ services:
         condition: service_healthy
     networks:
       - videoshort_network
-    command: rq worker
+    command: python -m backend.queue.worker_entrypoint worker
 
 volumes:
   redis_data:

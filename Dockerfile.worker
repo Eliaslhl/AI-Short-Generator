@@ -22,4 +22,6 @@ COPY . /app/backend
 RUN mkdir -p /app/temp
 
 # Worker process command
-CMD ["rq", "worker"]
+# (runs `rq worker` through our own entry point so Sentry gets initialized
+# before any job runs — see backend/queue/worker_entrypoint.py)
+CMD ["python", "-m", "backend.queue.worker_entrypoint", "worker"]

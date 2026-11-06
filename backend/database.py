@@ -38,6 +38,20 @@ _is_postgres = DATABASE_URL.startswith("postgresql") or DATABASE_URL.startswith(
 
 logger.info("Database backend configured: %s", "sqlite" if _is_sqlite else "postgresql")
 
+# Fail fast rather than silently corrupting data: SQLite has no real
+# concurrent-write story, and this app runs multiple RQ workers in
+# production. A missing/misconfigured DATABASE_URL must never fall back
+# to the SQLite default outside development/test — it would otherwise
+# silently expose the app to locks/corruption under concurrent writes.
+if _is_sqlite and os.getenv("APP_ENVIRONMENT", "production") == "production":
+    raise RuntimeError(
+        "DATABASE_URL is not set (or points at SQLite) while APP_ENVIRONMENT=production. "
+        "Set DATABASE_URL=postgresql+asyncpg://... in the deployment environment — "
+        "running production on SQLite with multiple RQ workers risks database "
+        "corruption. If this is intentionally a local/dev run, set "
+        "APP_ENVIRONMENT=development instead."
+    )
+
 # ──────────────────────────────────────────────────────────────────────────────
 #  Engine
 #  - SQLite  : NullPool (no persistent pool — file-based, single-writer)

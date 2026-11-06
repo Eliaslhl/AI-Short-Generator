@@ -82,7 +82,10 @@ def _call_groq(prompt: str) -> str:
         model=settings.groq_model,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.7,
-        max_tokens=30,
+        # See hook_service.py: gpt-oss reasoning tokens count against
+        # max_tokens before any visible output.
+        max_tokens=300,
+        reasoning_effort="low",
     )
     return (response.choices[0].message.content or "").strip().strip('"').strip("'")
 

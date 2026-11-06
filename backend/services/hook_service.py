@@ -3,7 +3,8 @@ hook_service.py – Generate viral hooks for each clip.
 
 Fallback chain (most to least preferred):
   1. Ollama  – local LLM, zero cost, requires Ollama running
-  2. Groq    – free cloud API (60 req/min on llama-3.3-70b), requires GROQ_API_KEY
+  2. Groq    – free cloud API (verified 2026-09: 30 req/min, 1 000 req/day on
+               openai/gpt-oss-120b — see backend/config.py), requires GROQ_API_KEY
   3. Rules   – deterministic heuristic, always available
 
 Set GROQ_API_KEY in .env to enable the Groq fallback.
@@ -58,7 +59,8 @@ def _call_groq(prompt: str) -> str:
     Call the Groq cloud API.
 
     Requires GROQ_API_KEY in .env.
-    Free tier: 60 requests/min, 6 000 req/day on llama-3.3-70b-versatile.
+    Free tier (verified 2026-09): 30 requests/min, 1 000 req/day on the
+    default model (openai/gpt-oss-120b — see backend/config.py).
     Raises ValueError if no API key is configured.
     Raises groq.APIError on network / auth issues.
     """
@@ -72,7 +74,12 @@ def _call_groq(prompt: str) -> str:
         model=settings.groq_model,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.8,
-        max_tokens=60,
+        # gpt-oss is a reasoning model: reasoning tokens count against
+        # max_tokens before any visible output, so a budget tuned for a
+        # plain non-reasoning model (formerly 60) came back empty. 300
+        # comfortably covers reasoning_effort="low" + a short hook.
+        max_tokens=300,
+        reasoning_effort="low",
     )
     return (response.choices[0].message.content or "").strip()
 

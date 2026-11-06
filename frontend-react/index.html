@@ -49,7 +49,7 @@
         handleConsentChange()
 
         // Listen for a custom event dispatched by the cookie banner when the user accepts
-        window.addEventListener('cookie-consent', handleConsentChange, {once: true})
+        window.addEventListener('cookie-consent', handleConsentChange, {once: true});
 
         // Also trigger on first interaction only when consent exists
         ['click','keydown','touchstart','scroll'].forEach(function(evt) {

@@ -668,6 +668,9 @@ def test_audio_processor_loads_only_the_requested_window(monkeypatch):
 def test_audio_processor_treats_a_confirmed_missing_audio_stream_as_motion_only(
     tmp_path,
 ):
+    # librosa is not declared in requirements.txt (the audio feature is
+    # disabled without it), so this only runs where it happens to be installed.
+    pytest.importorskip("librosa")
     source = tmp_path / "silent.mp4"
     subprocess.run(
         [

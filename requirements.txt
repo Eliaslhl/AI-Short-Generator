@@ -4,39 +4,39 @@
 # ─────────────────────────────────────────────
 
 # Web framework
-fastapi==0.111.0
-uvicorn[standard]==0.29.0
-python-multipart==0.0.9
+fastapi==0.162.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.33
 
 # Rate limiting
-slowapi==0.1.9
+slowapi==0.1.10
 
 # YouTube download
-yt-dlp==2026.3.3
+yt-dlp[default]==2026.10.26  # [default] bundles yt-dlp-ejs (JS challenge solver)
 # Required by yt-dlp for --impersonate targets in many environments
-curl-cffi==0.7.4
+curl-cffi==0.17.0  # yt-dlp needs >=0.5.10 excluding 0.6-0.9, <0.18
 
 # Audio transcription (local, no API key)
 faster-whisper==1.1.1
 
 # Video processing
-moviepy==2.1.1
+moviepy==2.2.1
 ffmpeg-python==0.2.0
 
 # AI / NLP
 # REMOVED: spacy (causing Docker build timeout)
-requests==2.31.0          # Ollama HTTP calls
+requests==2.34.2          # Ollama HTTP calls
 
 # Utilities
-python-dotenv==1.0.1
-pydantic==2.7.1
-pydantic-settings==2.2.1
+python-dotenv==1.2.4
+pydantic==2.14.3
+pydantic-settings==2.16.2
 aiofiles==23.2.1
-httpx==0.27.0
-tqdm==4.66.2
+httpx==0.28.1
+tqdm==4.70.1
 numpy<2.0.0           # Pour compatibilité opencv-python-headless
 opencv-python-headless==4.9.0.80  # Pour MotionProcessor (cv2)
-Pillow==10.3.0
+Pillow==11.3.0  # moviepy 2.2.1 requires pillow<12
 imageio==2.34.1
 imageio-ffmpeg==0.5.1
 decorator==4.4.2
@@ -47,18 +47,19 @@ aiosqlite==0.20.0         # SQLite async driver (dev)
 asyncpg==0.29.0           # PostgreSQL async driver (prod)
 psycopg2-binary==2.9.9    # PostgreSQL sync driver (alembic migrations)
 alembic==1.13.1           # DB migrations
+greenlet>=3.0             # required by SQLAlchemy asyncio; not pulled in automatically on Apple Silicon
 
 # Auth & email
 bcrypt==4.1.3                     # password hashing
 passlib[bcrypt]==1.7.4            # password hashing helper
-authlib==1.3.1                    # Google OAuth
+authlib==1.9.5                    # Google OAuth
 stripe==9.9.0                     # Stripe payments
-fastapi-mail==1.4.1
+fastapi-mail==1.6.8
 groq>=1.1.0
 
 # Queue & Job Processing (Advanced Twitch)
-redis>=4.5.0              # Redis client
-rq>=1.13.0                # RQ job queue (simple alternative to Celery)
+redis==8.1.0              # Redis client
+rq==3.0.0                # RQ job queue (simple alternative to Celery)
 
 # Error tracking (opt-in via SENTRY_DSN)
-sentry-sdk[fastapi]==2.14.0
+sentry-sdk[fastapi]==2.74.0

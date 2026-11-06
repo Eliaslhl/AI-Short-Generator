@@ -27,7 +27,24 @@ SENSITIVE_DATABASE_URL = "postgresql://secret-user:secret-password@private-host/
 SENSITIVE_TOKEN = "Bearer secret-jwt-test"
 
 
-def _routes_for(environment: str) -> set[str]:
+# Paths whose exposure depends on the environment. They are probed over HTTP
+# rather than read from `app.routes`: recent FastAPI versions no longer flatten
+# included routers into `app.routes`, and what matters is the behaviour anyway.
+# A route that exists but needs a session answers 401/403/405 — only a 404
+# means "not registered".
+PROBED_PATHS = [
+    "/_debug/db",
+    "/api/debug/refresh-cookies",
+    "/api/debug/youtube-cookies",
+    "/api/debug/job/some-job-id",
+    "/health",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+]
+
+
+def _exposed_paths_for(environment: str) -> set[str]:
     env = {
         **os.environ,
         "APP_ENVIRONMENT": environment,
@@ -50,7 +67,8 @@ def _routes_for(environment: str) -> set[str]:
             "from fastapi.testclient import TestClient; "
             "from backend.main import app; "
             "client = TestClient(app); client.__enter__(); "
-            "print('\\n'.join(sorted(route.path for route in app.routes))); "
+            f"paths = {PROBED_PATHS!r}; "
+            "print('\\n'.join(p for p in paths if client.get(p).status_code != 404)); "
             "client.__exit__(None, None, None)"
         ),
     ]
@@ -66,38 +84,38 @@ def _routes_for(environment: str) -> set[str]:
 
 
 def test_production_routes_exclude_sensitive_diagnostics():
-    routes = _routes_for("production")
+    exposed = _exposed_paths_for("production")
 
-    assert "/_debug/db" not in routes
-    assert "/api/debug/refresh-cookies" not in routes
-    assert "/api/debug/youtube-cookies" not in routes
-    assert "/api/debug/job/{job_id}" not in routes
-    assert "/health" in routes
-    assert "/docs" not in routes
-    assert "/redoc" not in routes
-    assert "/openapi.json" not in routes
+    assert "/_debug/db" not in exposed
+    assert "/api/debug/refresh-cookies" not in exposed
+    assert "/api/debug/youtube-cookies" not in exposed
+    assert "/api/debug/job/some-job-id" not in exposed
+    assert "/health" in exposed
+    assert "/docs" not in exposed
+    assert "/redoc" not in exposed
+    assert "/openapi.json" not in exposed
 
 
 def test_development_only_registers_owned_job_diagnostic():
-    routes = _routes_for("development")
+    exposed = _exposed_paths_for("development")
 
-    assert "/api/debug/job/{job_id}" in routes
-    assert "/_debug/db" not in routes
-    assert "/api/debug/refresh-cookies" not in routes
-    assert "/api/debug/youtube-cookies" not in routes
-    assert "/docs" in routes
-    assert "/redoc" in routes
-    assert "/openapi.json" in routes
+    assert "/api/debug/job/some-job-id" in exposed
+    assert "/_debug/db" not in exposed
+    assert "/api/debug/refresh-cookies" not in exposed
+    assert "/api/debug/youtube-cookies" not in exposed
+    assert "/docs" in exposed
+    assert "/redoc" in exposed
+    assert "/openapi.json" in exposed
 
 
 def test_test_environment_also_excludes_public_api_docs():
     # "test" is not "development": docs must stay off in every environment
     # that isn't explicitly local development.
-    routes = _routes_for("test")
+    exposed = _exposed_paths_for("test")
 
-    assert "/docs" not in routes
-    assert "/redoc" not in routes
-    assert "/openapi.json" not in routes
+    assert "/docs" not in exposed
+    assert "/redoc" not in exposed
+    assert "/openapi.json" not in exposed
 
 
 def test_invalid_environment_is_rejected_before_routes_are_registered():

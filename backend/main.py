@@ -39,7 +39,11 @@ configure_logging()
 from backend.api.routes import router  # noqa: E402
 from backend.auth.router import router as auth_router  # noqa: E402
 from backend.auth.origin_policy import CanonicalCORSMiddleware  # noqa: E402
-from backend.auth.session_cookie import allowed_origins, validate_session_cookie_configuration  # noqa: E402
+from backend.auth.session_cookie import (  # noqa: E402
+    allowed_origins,
+    cross_site_session_problem,
+    validate_session_cookie_configuration,
+)
 from backend.services.session_service import validate_session_hash_key  # noqa: E402
 from backend.api.advanced_routes import advanced_router  # noqa: E402
 from backend.database import create_tables, engine  # noqa: E402
@@ -197,6 +201,12 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # ty
 # ⚠️  IMPORTANT: CORS middleware MUST be added FIRST (before other middlewares)
 validate_session_cookie_configuration()
 validate_session_hash_key()
+_cross_site = cross_site_session_problem(
+    settings.frontend_url or os.getenv("FRONTEND_URL", ""),
+    os.getenv("GOOGLE_REDIRECT_URI", ""),
+)
+if _cross_site and settings.app_environment == "production":
+    logger.error("SESSION COOKIE WILL BE BLOCKED: %s", _cross_site)
 ALLOWED_ORIGINS = allowed_origins()
 
 app.add_middleware(

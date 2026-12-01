@@ -143,11 +143,20 @@ async def lifespan(app: FastAPI):
     # ── startup ──
     await create_tables()
     
+    from backend.services.email_service import email_transport
+
+    _transport = email_transport()
     logger.info(
-        "Email delivery configured=%s suppressed=%s",
-        bool(os.getenv("MAIL_USERNAME")),
+        "Email delivery transport=%s suppressed=%s",
+        _transport,
         os.getenv("MAIL_SUPPRESS_SEND", "false").lower() == "true",
     )
+    if _transport == "smtp" and os.getenv("RAILWAY_ENVIRONMENT"):
+        logger.error(
+            "Email is configured for SMTP on Railway, which blocks outbound SMTP on "
+            "Free/Trial/Hobby plans: confirmation and reset emails will time out. "
+            "Set RESEND_API_KEY to send over HTTPS instead."
+        )
     
     logger.info("AI Shorts Generator is ready 🚀")
     yield

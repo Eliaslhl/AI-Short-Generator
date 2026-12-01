@@ -265,19 +265,25 @@ async def health():
         checks["database"] = f"error: {type(exc).__name__}"
         logger.error("Health check: database unreachable: %s", exc)
 
-    try:
-        def _ping_redis():
-            import redis
+    # Redis only backs the optional advanced Twitch routes: the main pipeline
+    # runs in-process (asyncio task). A deployment without Redis is healthy;
+    # only a configured-but-unreachable Redis is a failure.
+    def _ping_redis():
+        import redis
 
-            client = redis.from_url(REDIS_URL, socket_connect_timeout=3, socket_timeout=3)
-            return client.ping()
+        client = redis.from_url(REDIS_URL, socket_connect_timeout=3, socket_timeout=3)
+        return client.ping()
 
-        await asyncio.wait_for(asyncio.to_thread(_ping_redis), timeout=3)
-        checks["redis"] = "ok"
-    except Exception as exc:
-        healthy = False
-        checks["redis"] = f"error: {type(exc).__name__}"
-        logger.error("Health check: redis unreachable: %s", exc)
+    if not os.getenv("REDIS_URL", "").strip():
+        checks["redis"] = "not configured"
+    else:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(_ping_redis), timeout=3)
+            checks["redis"] = "ok"
+        except Exception as exc:
+            healthy = False
+            checks["redis"] = f"error: {type(exc).__name__}"
+            logger.error("Health check: redis unreachable: %s", exc)
 
     status_code = 200 if healthy else 503
     return JSONResponse(

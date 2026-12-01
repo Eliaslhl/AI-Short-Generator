@@ -296,6 +296,8 @@ def test_health_is_public_and_reports_dependency_status_without_leaking_config(m
     # Redis itself is stubbed out: no external service in tests.
     import redis as redis_module
 
+    monkeypatch.setenv("REDIS_URL", "redis://redis.test:6379/0")
+
     monkeypatch.setattr(
         redis_module, "from_url", lambda *a, **kw: type("_Ping", (), {"ping": lambda self: True})()
     )
@@ -319,6 +321,8 @@ def test_health_reports_degraded_when_redis_is_unreachable(monkeypatch):
     # The previous (pre-audit-fix) /health always returned 200 "ok"
     # regardless — this is the regression this endpoint now has to catch.
     import redis as redis_module
+
+    monkeypatch.setenv("REDIS_URL", "redis://redis.test:6379/0")
 
     def _raise(*_a, **_kw):
         raise redis_module.exceptions.ConnectionError("simulated: no Redis")
@@ -459,3 +463,26 @@ def test_youtube_auto_refresh_logs_do_not_include_subprocess_output(monkeypatch,
 
     assert secret not in caplog.text
     assert "return_code=7" in caplog.text
+
+
+def test_health_is_ok_without_redis_when_redis_is_not_configured(monkeypatch):
+    # The main pipeline runs in-process; Redis only backs optional advanced
+    # Twitch routes. Production on Railway has no Redis service, so an unset
+    # REDIS_URL must not fail the deploy healthcheck (it did: every deploy of
+    # this branch would have been rejected).
+    import redis as redis_module
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    def _must_not_be_called(*_a, **_kw):
+        raise AssertionError("Redis must not be contacted when REDIS_URL is unset")
+
+    monkeypatch.setattr(redis_module, "from_url", _must_not_be_called)
+
+    from backend.main import app
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "checks": {"database": "ok", "redis": "not configured"}}

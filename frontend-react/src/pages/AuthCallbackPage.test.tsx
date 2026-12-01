@@ -2,15 +2,26 @@ import { StrictMode } from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError, AxiosHeaders } from 'axios'
 import AuthCallbackPage from './AuthCallbackPage'
+import { AuthProvider } from '../context/AuthContext'
+
+// These tests use the REAL AuthProvider: the production bug (signed in, yet
+// "Unable to complete Google sign-in") was a race between this page and the
+// provider's own session check, which mocking the context entirely hid.
 
 const mocks = vi.hoisted(() => ({
-  refreshUser: vi.fn(),
+  me: vi.fn(),
   showToast: vi.fn(),
 }))
 
-vi.mock('../context/AuthContext', () => ({
-  useAuth: () => ({ refreshUser: mocks.refreshUser }),
+vi.mock('../api', () => ({
+  authApi: {
+    me: mocks.me,
+    login: vi.fn(),
+    confirmEmail: vi.fn(),
+    logout: vi.fn(),
+  },
 }))
 
 vi.mock('../context/ToastContext', () => ({
@@ -19,14 +30,38 @@ vi.mock('../context/ToastContext', () => ({
 
 vi.mock('../hooks/useSeoTags', () => ({ useSeoTags: vi.fn() }))
 
-function renderCallback(path = '/auth/callback') {
-  return render(
+const user = {
+  id: 1,
+  email: 'user@example.test',
+  full_name: null,
+  avatar_url: null,
+  plan: 'free' as const,
+  generations_this_month: 0,
+  free_generations_left: 2,
+}
+
+function unauthorized() {
+  const headers = new AxiosHeaders()
+  return new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', { headers }, null, {
+    status: 401,
+    statusText: 'Unauthorized',
+    headers: {},
+    config: { headers },
+    data: {},
+  })
+}
+
+function app(path = '/auth/callback') {
+  return (
     <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route path="/auth/callback" element={<AuthCallbackPage />} />
-        <Route path="/dashboard" element={<p>dashboard</p>} />
-      </Routes>
-    </MemoryRouter>,
+      <AuthProvider>
+        <Routes>
+          <Route path="/auth/callback" element={<AuthCallbackPage />} />
+          <Route path="/dashboard" element={<p>dashboard</p>} />
+          <Route path="/login" element={<p>login</p>} />
+        </Routes>
+      </AuthProvider>
+    </MemoryRouter>
   )
 }
 
@@ -36,46 +71,56 @@ describe('AuthCallbackPage', () => {
     vi.clearAllMocks()
   })
 
-  it('uses the pre-existing cookie session and ignores a legacy query token', async () => {
-    mocks.refreshUser.mockResolvedValue({ id: 1 })
+  it('lands on the dashboard when the cookie session is valid (no race with AuthProvider)', async () => {
+    mocks.me.mockResolvedValue({ data: user })
+
+    render(app())
+
+    await screen.findByText('dashboard')
+    expect(screen.queryByText('Unable to complete Google sign-in.')).toBeNull()
+    expect(mocks.showToast).toHaveBeenCalledWith('Google sign-in successful 👋', 'success')
+    expect(mocks.showToast).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a second session check of its own', async () => {
+    mocks.me.mockResolvedValue({ data: user })
+
+    render(app())
+
+    await screen.findByText('dashboard')
+    expect(mocks.me).toHaveBeenCalledTimes(1)
+  })
+
+  it('removes a legacy query token without ever storing it', async () => {
+    mocks.me.mockResolvedValue({ data: user })
     window.history.replaceState({}, document.title, '/auth/callback?token=legacy-jwt')
     const replaceState = vi.spyOn(window.history, 'replaceState')
 
-    renderCallback('/auth/callback?token=legacy-jwt')
+    render(app('/auth/callback?token=legacy-jwt'))
 
     await screen.findByText('dashboard')
-    expect(mocks.refreshUser).toHaveBeenCalledTimes(1)
     expect(localStorage.getItem('token')).toBeNull()
-    expect(mocks.showToast).toHaveBeenCalledTimes(1)
     expect(replaceState).toHaveBeenCalledWith({}, document.title, window.location.pathname)
     replaceState.mockRestore()
     window.history.replaceState({}, document.title, '/')
   })
 
-  it('shows a generic retry-safe failure without redirecting in a loop', async () => {
-    mocks.refreshUser.mockRejectedValue(new Error('backend detail'))
+  it('shows a generic failure without redirecting in a loop when there is no session', async () => {
+    mocks.me.mockRejectedValue(unauthorized())
 
-    renderCallback()
+    render(app())
 
     await screen.findByText('Unable to complete Google sign-in.')
-    expect(mocks.refreshUser).toHaveBeenCalledTimes(1)
-    expect(screen.queryByText('backend detail')).toBeNull()
+    expect(screen.queryByText('dashboard')).toBeNull()
+    expect(screen.queryByText('Unauthorized')).toBeNull()
   })
 
-  it('does not duplicate the callback exchange during StrictMode effect replay', async () => {
-    mocks.refreshUser.mockResolvedValue({ id: 1 })
+  it('navigates and toasts only once under StrictMode effect replay', async () => {
+    mocks.me.mockResolvedValue({ data: user })
 
-    render(
-      <StrictMode>
-        <MemoryRouter initialEntries={['/auth/callback']}>
-          <Routes>
-            <Route path="/auth/callback" element={<AuthCallbackPage />} />
-            <Route path="/dashboard" element={<p>dashboard</p>} />
-          </Routes>
-        </MemoryRouter>
-      </StrictMode>,
-    )
+    render(<StrictMode>{app()}</StrictMode>)
 
-    await waitFor(() => expect(mocks.refreshUser).toHaveBeenCalledTimes(1))
+    await screen.findByText('dashboard')
+    await waitFor(() => expect(mocks.showToast).toHaveBeenCalledTimes(1))
   })
 })

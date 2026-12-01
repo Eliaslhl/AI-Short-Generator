@@ -68,7 +68,12 @@ class Settings(BaseSettings):
 
     # ---------- Groq (free cloud LLM fallback) ----------
     groq_api_key: str = ""  # set in .env → GROQ_API_KEY
-    groq_model: str = "llama-3.3-70b-versatile"  # free tier model
+    # llama-3.3-70b-versatile was decommissioned by Groq on 2026-08-16 (every
+    # call 404s "model_not_found"). openai/gpt-oss-120b is Groq's own migration
+    # recommendation and is confirmed working on the free tier as of 2026-09 —
+    # but it's a reasoning model: see reasoning_effort/max_tokens in
+    # hook_service.py / title_service.py / hashtag_service.py before changing.
+    groq_model: str = "openai/gpt-oss-120b"  # free tier model
 
     # ---------- Whisper ----------
     whisper_model: str = "base"  # tiny | base | small | medium | large

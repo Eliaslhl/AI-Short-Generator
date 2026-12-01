@@ -247,31 +247,44 @@ export default function YouTubeGeneratorPage() {
 
       // Start polling
       let attempts = 0
+      let finished = false
+      const stopPolling = () => {
+        finished = true
+        if (pollRef.current) {
+          clearInterval(pollRef.current)
+          pollRef.current = null
+        }
+        setIsLoading(false)
+      }
       const poll = async () => {
         try {
           const statusRes = await generatorApi.status(jobId)
           setStatus(statusRes.data)
 
           if (statusRes.data.status === 'done' || statusRes.data.status === 'error') {
-            if (pollRef.current) clearInterval(pollRef.current)
+            stopPolling()
             await refreshUser()
           }
         } catch {
           attempts++
           if (attempts > 10) {
-            if (pollRef.current) clearInterval(pollRef.current)
+            stopPolling()
+            setError('Lost connection while checking progress. Your job may still be running: check your Dashboard.')
           }
         }
       }
 
       await poll()
-      pollRef.current = setInterval(poll, 1000)
+      // The first poll can already be terminal (e.g. an immediate failure):
+      // don't start an interval that would then poll forever.
+      if (!finished) pollRef.current = setInterval(poll, 1000)
     } catch (err: any) {
       const msg =
         err?.response?.data?.detail ||
         err?.message ||
         'Generation failed'
       setError(msg)
+      setIsLoading(false)
     }
   }
 

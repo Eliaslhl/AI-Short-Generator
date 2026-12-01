@@ -90,3 +90,52 @@ def delete_session_cookie(response: Response) -> None:
 def require_allowed_origin(request: Request) -> None:
     """Compatibility wrapper for the shared cookie-CSRF Origin policy."""
     require_trusted_origin_for_cookie_auth(request)
+
+
+# Hosting platforms whose sub-domains belong to different customers (they are on
+# the Public Suffix List): two hosts under them are never the same site.
+_SHARED_HOSTING_SUFFIXES = (
+    "up.railway.app",
+    "railway.app",
+    "vercel.app",
+    "onrender.com",
+    "herokuapp.com",
+    "netlify.app",
+    "pages.dev",
+    "fly.dev",
+)
+
+
+def _site_of(url: str) -> str | None:
+    """Approximate registrable domain ("site") of a URL, for same-site checks."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return host
+    for suffix in _SHARED_HOSTING_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return host
+    labels = host.split(".")
+    return ".".join(labels[-2:]) if len(labels) >= 2 else host
+
+
+def cross_site_session_problem(frontend_url: str, api_public_url: str) -> str | None:
+    """Explain why browsers will drop the session cookie, or return None.
+
+    The session lives only in a cookie set by the API. When the frontend and the
+    API are on different sites, that cookie is a third-party cookie: Chrome and
+    Safari drop it, so login "succeeds" and the next /auth/me returns 401.
+    """
+    front_site, api_site = _site_of(frontend_url), _site_of(api_public_url)
+    if not front_site or not api_site or front_site == api_site:
+        return None
+    return (
+        f"Frontend ({frontend_url}) and API ({api_public_url}) are on different sites "
+        f"({front_site} vs {api_site}): browsers block the session cookie as a "
+        "third-party cookie and every login will bounce back to the login page. "
+        "Serve the API from a sub-domain of the frontend's domain "
+        "(e.g. api.<frontend domain>) and point VITE_API_URL and GOOGLE_REDIRECT_URI to it."
+    )

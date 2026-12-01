@@ -108,6 +108,14 @@ def _classify_pipeline_error(exc: Exception) -> str:
         return "The video platform temporarily blocked this download as suspicious traffic. Please try again later."
     if lowered.startswith("download timeout"):
         return "The download took too long and timed out. Please try again."
+    if "requested format is not available" in lowered:
+        return "No downloadable video format is available for this video right now. Please try again later."
+    if "http error 403" in lowered:
+        return "The video platform refused the download. Please try again later."
+    # Any other downloader failure: still tell the user it was the download
+    # (not their video's content), without echoing yt-dlp's raw stderr.
+    if lowered.startswith("yt-dlp failed") or lowered.startswith("yt-dlp produced no output"):
+        return "The video could not be downloaded. Please try again later or try another video."
 
     return "Processing failed"
 

@@ -1,25 +1,32 @@
-# RQ Worker Process
-FROM python:3.11-slim
+# ──────────────────────────────────────────────────────────────────────────────
+#  AI Shorts Generator – RQ worker image
+#  Same runtime as the API image (Dockerfile): the worker downloads from YouTube
+#  (needs deno for yt-dlp), transcribes and renders clips (ffmpeg + fonts).
+# ──────────────────────────────────────────────────────────────────────────────
+
+FROM python:3.11-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    fonts-liberation \
+    fonts-dejavu-core \
+    curl \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# JavaScript runtime for yt-dlp's YouTube challenge solver (see Dockerfile).
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    ffmpeg \
-    libsndfile1 \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements
 COPY requirements.txt .
-
-# Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy backend code
-COPY . /app/backend
+# The package must land at /app/backend so `python -m backend....` resolves.
+COPY backend/ ./backend/
+COPY scripts/refresh_youtube_cookies.py /app/scripts/
 
-# Create temp directory for video processing
-RUN mkdir -p /app/temp
+RUN mkdir -p data/clips data/videos temp
 
-# Worker process command
-CMD ["rq", "worker"]
+# Runs `rq worker` through our own entry point so Sentry is initialized
+# before any job runs — see backend/queue/worker_entrypoint.py
+CMD ["python", "-m", "backend.queue.worker_entrypoint", "worker"]

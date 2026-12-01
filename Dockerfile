@@ -1,9 +1,9 @@
 # ──────────────────────────────────────────────────────────────────────────────
 #  AI Shorts Generator – Backend Dockerfile
-#  Base: Python 3.11 slim + ffmpeg + system fonts for MoviePy/TextClip
+#  Base: Python 3.11 (Debian 12 bookworm) + ffmpeg + system fonts for MoviePy/TextClip
 # ──────────────────────────────────────────────────────────────────────────────
 
-FROM python:3.11-bullseye
+FROM python:3.11-bookworm
 
 # System deps: keep only runtime essentials for faster/more reliable Railway builds
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -12,6 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     curl \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# JavaScript runtime for yt-dlp: YouTube extraction without one is deprecated and
+# returns incomplete format lists. yt-dlp enables deno by default and gets the
+# challenge solver from the yt-dlp-ejs package (installed via yt-dlp[default]).
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
 WORKDIR /app
 

@@ -39,6 +39,10 @@ from test_subtitle_pipeline import _create_authenticated_user, subtitle_api_clie
         ("yt-dlp failed after bot-check fallbacks (...) and auto-refresh failed: (...)", "The video platform temporarily blocked this download as suspicious traffic. Please try again later."),
         ("ERROR: [youtube] abc123: Sign in to confirm you're not a bot", "The video platform temporarily blocked this download as suspicious traffic. Please try again later."),
         ("Download timeout after 5 minutes: Command timed out", "The download took too long and timed out. Please try again."),
+        ("yt-dlp failed (exit 1): ERROR: [youtube] dQw4w9WgXcQ: Requested format is not available. Use --list-formats", "No downloadable video format is available for this video right now. Please try again later."),
+        ("ERROR: unable to download video data: HTTP Error 403: Forbidden", "The video platform refused the download. Please try again later."),
+        ("yt-dlp failed (exit 1): Traceback (most recent call last): ... YoutubeDLError: Impersonate target \"chrome\" is not available", "The video could not be downloaded. Please try again later or try another video."),
+        ("yt-dlp produced no output – download may have failed.", "The video could not be downloaded. Please try again later or try another video."),
     ],
 )
 def test_classify_known_failure_signatures(raw_exception_text, expected):

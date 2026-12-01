@@ -27,7 +27,24 @@ SENSITIVE_DATABASE_URL = "postgresql://secret-user:secret-password@private-host/
 SENSITIVE_TOKEN = "Bearer secret-jwt-test"
 
 
-def _routes_for(environment: str) -> set[str]:
+# Paths whose exposure depends on the environment. They are probed over HTTP
+# rather than read from `app.routes`: recent FastAPI versions no longer flatten
+# included routers into `app.routes`, and what matters is the behaviour anyway.
+# A route that exists but needs a session answers 401/403/405 — only a 404
+# means "not registered".
+PROBED_PATHS = [
+    "/_debug/db",
+    "/api/debug/refresh-cookies",
+    "/api/debug/youtube-cookies",
+    "/api/debug/job/some-job-id",
+    "/health",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+]
+
+
+def _exposed_paths_for(environment: str) -> set[str]:
     env = {
         **os.environ,
         "APP_ENVIRONMENT": environment,
@@ -38,6 +55,11 @@ def _routes_for(environment: str) -> set[str]:
     if environment == "production":
         # Exercise the secure production default: no implicit localhost origin.
         env.pop("FRONTEND_URL", None)
+        # database.py refuses to boot on SQLite when APP_ENVIRONMENT=production
+        # (see backend/database.py) — use a Postgres-shaped URL so this test's
+        # own env doesn't trip that guard. MIGRATE_ON_START=false above means
+        # no real connection is ever attempted.
+        env["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
     command = [
         sys.executable,
         "-c",
@@ -45,7 +67,8 @@ def _routes_for(environment: str) -> set[str]:
             "from fastapi.testclient import TestClient; "
             "from backend.main import app; "
             "client = TestClient(app); client.__enter__(); "
-            "print('\\n'.join(sorted(route.path for route in app.routes))); "
+            f"paths = {PROBED_PATHS!r}; "
+            "print('\\n'.join(p for p in paths if client.get(p).status_code != 404)); "
             "client.__exit__(None, None, None)"
         ),
     ]
@@ -61,38 +84,38 @@ def _routes_for(environment: str) -> set[str]:
 
 
 def test_production_routes_exclude_sensitive_diagnostics():
-    routes = _routes_for("production")
+    exposed = _exposed_paths_for("production")
 
-    assert "/_debug/db" not in routes
-    assert "/api/debug/refresh-cookies" not in routes
-    assert "/api/debug/youtube-cookies" not in routes
-    assert "/api/debug/job/{job_id}" not in routes
-    assert "/health" in routes
-    assert "/docs" not in routes
-    assert "/redoc" not in routes
-    assert "/openapi.json" not in routes
+    assert "/_debug/db" not in exposed
+    assert "/api/debug/refresh-cookies" not in exposed
+    assert "/api/debug/youtube-cookies" not in exposed
+    assert "/api/debug/job/some-job-id" not in exposed
+    assert "/health" in exposed
+    assert "/docs" not in exposed
+    assert "/redoc" not in exposed
+    assert "/openapi.json" not in exposed
 
 
 def test_development_only_registers_owned_job_diagnostic():
-    routes = _routes_for("development")
+    exposed = _exposed_paths_for("development")
 
-    assert "/api/debug/job/{job_id}" in routes
-    assert "/_debug/db" not in routes
-    assert "/api/debug/refresh-cookies" not in routes
-    assert "/api/debug/youtube-cookies" not in routes
-    assert "/docs" in routes
-    assert "/redoc" in routes
-    assert "/openapi.json" in routes
+    assert "/api/debug/job/some-job-id" in exposed
+    assert "/_debug/db" not in exposed
+    assert "/api/debug/refresh-cookies" not in exposed
+    assert "/api/debug/youtube-cookies" not in exposed
+    assert "/docs" in exposed
+    assert "/redoc" in exposed
+    assert "/openapi.json" in exposed
 
 
 def test_test_environment_also_excludes_public_api_docs():
     # "test" is not "development": docs must stay off in every environment
     # that isn't explicitly local development.
-    routes = _routes_for("test")
+    exposed = _exposed_paths_for("test")
 
-    assert "/docs" not in routes
-    assert "/redoc" not in routes
-    assert "/openapi.json" not in routes
+    assert "/docs" not in exposed
+    assert "/redoc" not in exposed
+    assert "/openapi.json" not in exposed
 
 
 def test_invalid_environment_is_rejected_before_routes_are_registered():
@@ -113,6 +136,9 @@ def test_production_requires_a_configured_session_hash_key():
     env = {**os.environ, "APP_ENVIRONMENT": "production"}
     env.pop("SESSION_HASH_KEY", None)
     env["FRONTEND_URL"] = "https://app.example.test"
+    # Postgres-shaped so backend/database.py's production-SQLite guard
+    # doesn't preempt the SESSION_HASH_KEY check this test targets.
+    env["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
     result = subprocess.run(
         [sys.executable, "-c", "import backend.main"],
         cwd=PROJECT_ROOT,
@@ -132,6 +158,8 @@ def test_production_rejects_weak_session_hash_keys():
             "APP_ENVIRONMENT": "production",
             "FRONTEND_URL": "https://app.example.test",
             "SESSION_HASH_KEY": secret,
+            # See test_production_requires_a_configured_session_hash_key.
+            "DATABASE_URL": "postgresql+asyncpg://test:test@localhost/test",
         }
         result = subprocess.run(
             [sys.executable, "-c", "import backend.main"],
@@ -142,6 +170,39 @@ def test_production_rejects_weak_session_hash_keys():
         )
         assert result.returncode != 0
         assert "SESSION_HASH_KEY" in result.stderr
+
+
+def test_production_refuses_to_boot_on_sqlite():
+    # SQLite has no real concurrent-write story, and this app runs multiple
+    # RQ workers in production — a missing/misconfigured DATABASE_URL must
+    # never silently fall back to SQLite outside development/test.
+    env = {**os.environ, "APP_ENVIRONMENT": "production"}
+    env.pop("DATABASE_URL", None)
+    result = subprocess.run(
+        [sys.executable, "-c", "import backend.database"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "DATABASE_URL" in result.stderr
+
+
+def test_production_boots_with_a_postgres_database_url():
+    env = {
+        **os.environ,
+        "APP_ENVIRONMENT": "production",
+        "DATABASE_URL": "postgresql+asyncpg://test:test@localhost/test",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", "import backend.database"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_development_accepts_documented_local_session_hash_key():
@@ -226,15 +287,58 @@ def test_login_error_does_not_return_connection_string_or_secret():
     assert "super-secret-test-value" not in str(error.value.detail)
 
 
-def test_health_is_public_and_contains_no_configuration():
+def test_health_is_public_and_reports_dependency_status_without_leaking_config(monkeypatch):
+    # /health verifies DB and Redis are actually reachable (audit P2 —
+    # a superficial healthcheck that always says "ok" can't detect an
+    # unreachable DB/queue). It's allowed to name which dependency it
+    # checked ("database", "redis") — that's status, not configuration —
+    # but must never leak a connection string, host, or credential.
+    # Redis itself is stubbed out: no external service in tests.
+    import redis as redis_module
+
+    monkeypatch.setenv("REDIS_URL", "redis://redis.test:6379/0")
+
+    monkeypatch.setattr(
+        redis_module, "from_url", lambda *a, **kw: type("_Ping", (), {"ping": lambda self: True})()
+    )
+
     from backend.main import app
 
     with TestClient(app) as client:
         response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
-    assert "database" not in response.text.lower()
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["checks"] == {"database": "ok", "redis": "ok"}
+    assert "sqlite" not in response.text.lower()
+    assert "://" not in response.text
+
+
+def test_health_reports_degraded_when_redis_is_unreachable(monkeypatch):
+    # Stub Redis as unreachable rather than relying on none being present in
+    # the environment (a locally-running Redis would make this test flaky).
+    # The previous (pre-audit-fix) /health always returned 200 "ok"
+    # regardless — this is the regression this endpoint now has to catch.
+    import redis as redis_module
+
+    monkeypatch.setenv("REDIS_URL", "redis://redis.test:6379/0")
+
+    def _raise(*_a, **_kw):
+        raise redis_module.exceptions.ConnectionError("simulated: no Redis")
+
+    monkeypatch.setattr(redis_module, "from_url", _raise)
+
+    from backend.main import app
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["checks"]["database"] == "ok"
+    assert body["checks"]["redis"].startswith("error:")
 
 
 def test_log_filter_redacts_simulated_credentials():
@@ -359,3 +463,26 @@ def test_youtube_auto_refresh_logs_do_not_include_subprocess_output(monkeypatch,
 
     assert secret not in caplog.text
     assert "return_code=7" in caplog.text
+
+
+def test_health_is_ok_without_redis_when_redis_is_not_configured(monkeypatch):
+    # The main pipeline runs in-process; Redis only backs optional advanced
+    # Twitch routes. Production on Railway has no Redis service, so an unset
+    # REDIS_URL must not fail the deploy healthcheck (it did: every deploy of
+    # this branch would have been rejected).
+    import redis as redis_module
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    def _must_not_be_called(*_a, **_kw):
+        raise AssertionError("Redis must not be contacted when REDIS_URL is unset")
+
+    monkeypatch.setattr(redis_module, "from_url", _must_not_be_called)
+
+    from backend.main import app
+
+    with TestClient(app) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "checks": {"database": "ok", "redis": "not configured"}}

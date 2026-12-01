@@ -36,6 +36,29 @@ def _disable_impersonation_runtime(reason: str) -> None:
     logger.warning(f"Disabling yt-dlp impersonation at runtime: {reason}")
 
 
+def _available_impersonate_clients(output: str) -> list[str]:
+    """Client names from `yt-dlp --list-impersonate-targets` that can really be used.
+
+    The command prints a table (header, a dashed separator, then one row per
+    target) and may prefix it with unrelated warnings. Rows whose Source column
+    says "(unavailable)" need a dependency that isn't installed (e.g. an old
+    curl_cffi) and would make yt-dlp abort if selected.
+    """
+    clients: list[str] = []
+    in_table = False
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not in_table:
+            in_table = bool(re.fullmatch(r"-{5,}", line))
+            continue
+        if not line or "(unavailable)" in line.lower():
+            continue
+        token = line.split()[0]
+        if re.fullmatch(r"[A-Za-z0-9._-]+", token):
+            clients.append(token)
+    return clients
+
+
 def _resolve_impersonate_target() -> str | None:
     """Return an available yt-dlp impersonation target, or None if unavailable."""
     global _IMPERSONATE_TARGET_CACHE, _IMPERSONATE_TARGET_CHECKED
@@ -58,23 +81,18 @@ def _resolve_impersonate_target() -> str | None:
             _IMPERSONATE_TARGET_CACHE = None
             return None
 
-        # If preferred target appears in output, use it.
-        if preferred.lower() in output.lower():
+        clients = _available_impersonate_clients(output)
+        if any(c.lower().startswith(preferred.lower()) for c in clients):
             _IMPERSONATE_TARGET_CACHE = preferred
             logger.info(f"Using yt-dlp impersonation target: {preferred}")
             return _IMPERSONATE_TARGET_CACHE
 
-        # Fallback: select first plausible token from output lines.
-        for raw in output.splitlines():
-            line = raw.strip()
-            if not line or line.startswith("Available") or line.startswith("-"):
-                continue
-            token = line.split()[0].strip()
-            if re.match(r"^[A-Za-z0-9._-]+$", token):
-                _IMPERSONATE_TARGET_CACHE = token
-                logger.info(f"Using fallback yt-dlp impersonation target: {token}")
-                return _IMPERSONATE_TARGET_CACHE
+        if clients:
+            _IMPERSONATE_TARGET_CACHE = clients[0]
+            logger.info(f"Using fallback yt-dlp impersonation target: {clients[0]}")
+            return _IMPERSONATE_TARGET_CACHE
 
+        logger.info("No usable yt-dlp impersonation target (is curl_cffi installed?); skipping --impersonate fallbacks.")
         _IMPERSONATE_TARGET_CACHE = None
         return None
     except Exception as exc:
@@ -587,6 +605,23 @@ def _auto_refresh_and_retry_download(
         raise RuntimeError("YouTube cookie auto-refresh retry failed") from exc
 
 
+# YouTube no longer serves progressive (audio+video in one file) MP4 above 360p
+# and increasingly none at all, so selectors such as "best[ext=mp4]" fail with
+# "Requested format is not available". Ask for separate video and audio streams
+# and let yt-dlp merge them (--merge-output-format mp4).
+_LOOSE_VIDEO_FORMAT = "bv*+ba/b"
+
+
+def _video_format_selector(max_height: int) -> str:
+    """yt-dlp format selector for the processing copy of a video.
+
+    Prefers H.264 + AAC (decodes everywhere, no re-encode when merged into
+    MP4), then any codec at the same height cap, then a single combined stream.
+    """
+    h = f"[height<={int(max_height)}]"
+    return f"bv*{h}[vcodec^=avc1]+ba[ext=m4a]/bv*{h}+ba/b{h}/b"
+
+
 def _sanitize_filename(name: str) -> str:
     """Remove characters that are unsafe in file names."""
     return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
@@ -625,9 +660,7 @@ def download_video(
         # Use YouTube-specific resolution for high quality shorts
         max_height = getattr(settings, "youtube_processing_max_height", settings.processing_max_height)
         logger.info(f"YouTube processing max height: {max_height}p")
-        # Prefer single-stream format for YouTube - faster than DASH with aria2c
-        # because YouTube rate-limits individual stream fragments
-        fmt = f"best[height<={max_height}][ext=mp4]/best[ext=mp4]/best"
+        fmt = _video_format_selector(max_height)
 
     cmd = [
         str(_YTDLP_BIN),
@@ -820,7 +853,9 @@ def download_video(
             no_js,
             {"--downloader", "--downloader-args", "--concurrent-fragments", "--js-runtimes", "--remote-components"},
         )
-        minimal = _set_flag_value(minimal, "--format", "best[ext=mp4]/best")
+        minimal = _set_flag_value(
+            minimal, "--format", "bestaudio" if audio_only else _LOOSE_VIDEO_FORMAT
+        )
         if impersonate_target:
             candidates.append((f"minimal_plus_impersonate_{impersonate_target}", minimal + ["--impersonate", impersonate_target]))
 

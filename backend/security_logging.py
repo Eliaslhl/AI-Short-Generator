@@ -102,6 +102,16 @@ def redact_sensitive_data(value: Any) -> str:
 
 def sanitize_log_record(record: logging.LogRecord) -> None:
     """Make a log record safe for every current and future handler."""
+    if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+        # uvicorn's AccessFormatter unpacks exactly five args (client, method,
+        # path, http version, status code) and needs the status as an int, so
+        # flattening the record would raise "not enough values to unpack" on
+        # every request. Redact the text fields (the path carries the query
+        # string) and leave the rest intact.
+        record.args = tuple(
+            sanitize_value(arg) if isinstance(arg, str) else arg for arg in record.args
+        )
+        return
     try:
         message = record.getMessage()
     except Exception:

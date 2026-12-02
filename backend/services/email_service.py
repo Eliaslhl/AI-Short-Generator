@@ -1,7 +1,17 @@
 """
-email_service.py – Transactional email sending via SMTP (fastapi-mail).
+email_service.py – Transactional email sending.
 
-Configuration (in .env):
+Two transports:
+  * Resend HTTPS API, used whenever RESEND_API_KEY is set. Production uses it:
+    Railway blocks outbound SMTP on the Free/Trial/Hobby plans
+    (https://docs.railway.com/reference/outbound-networking), so SMTP sends
+    there hang until they time out and every email silently fails.
+        RESEND_API_KEY  = re_...
+        MAIL_FROM       = noreply@your-verified-domain.com
+        MAIL_FROM_NAME  = AI Shorts Generator
+  * SMTP via fastapi-mail otherwise (local development).
+
+SMTP configuration (in .env):
     MAIL_USERNAME   = you@gmail.com
     MAIL_PASSWORD   = your_16_char_app_password   (no spaces)
     MAIL_FROM       = you@gmail.com
@@ -17,6 +27,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+import httpx
 from dotenv import dotenv_values
 from fastapi_mail import FastMail, MessageSchema, MessageType, ConnectionConfig
 
@@ -56,9 +67,67 @@ def _get_mailer() -> tuple[FastMail, bool]:
     return FastMail(conf), suppress
 
 
+RESEND_API_URL = "https://api.resend.com/emails"
+
+
+def _describe(exc: Exception) -> str:
+    """Exception class + message for logs. Before this, failures were logged with
+    no detail at all, which hid that Railway blocks SMTP."""
+    return f"{type(exc).__name__}: {exc}"[:400] or type(exc).__name__
+
+
+def _suppressed() -> bool:
+    return _v("MAIL_SUPPRESS_SEND", "false").lower() == "true"
+
+
+def email_transport() -> str:
+    """Which transport sends mail: "resend", "smtp", or "none" (unconfigured)."""
+    if _v("RESEND_API_KEY"):
+        return "resend"
+    if _v("MAIL_USERNAME"):
+        return "smtp"
+    return "none"
+
+
+def _from_header() -> str:
+    address = _v("MAIL_FROM", _v("MAIL_USERNAME", "noreply@aishorts.app"))
+    name = _v("MAIL_FROM_NAME", "AI Shorts Generator")
+    return f"{name} <{address}>"
+
+
+async def _deliver(subject: str, to_email: str, html: str) -> None:
+    """Send one HTML email through the configured transport. Raises on failure."""
+    if email_transport() == "resend":
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                RESEND_API_URL,
+                headers={"Authorization": f"Bearer {_v('RESEND_API_KEY')}"},
+                json={
+                    "from": _from_header(),
+                    "to": [to_email],
+                    "subject": subject,
+                    "html": html,
+                },
+            )
+        if response.status_code >= 400:
+            # Resend's error body names the problem (e.g. unverified domain)
+            # without echoing the recipient or the API key.
+            raise RuntimeError(f"Resend API error {response.status_code}: {response.text[:300]}")
+        return
+
+    mailer, _ = _get_mailer()
+    message = MessageSchema(
+        subject=subject,
+        recipients=[to_email],
+        body=html,
+        subtype=MessageType.html,
+    )
+    await mailer.send_message(message)
+
+
 async def send_reset_email(to_email: str, reset_token: str) -> None:
     """Send a password-reset link to the user."""
-    mailer, suppress = _get_mailer()
+    suppress = _suppressed()
     reset_url = f"{FRONTEND_URL}/reset-password?token={reset_token}"
 
     if suppress:
@@ -83,24 +152,17 @@ async def send_reset_email(to_email: str, reset_token: str) -> None:
     </div>
     """
 
-    message = MessageSchema(
-        subject="Reset your AI Shorts password",
-        recipients=[to_email],
-        body=html,
-        subtype=MessageType.html,
-    )
-
     try:
-        await mailer.send_message(message)
+        await _deliver("Reset your AI Shorts password", to_email, html)
         logger.info("Password reset email sent")
-    except Exception:
-        logger.error("Failed to send reset email")
+    except Exception as exc:
+        logger.error("Failed to send reset email: %s", _describe(exc))
         raise
 
 
 async def send_welcome_email(to_email: str, full_name: str = "") -> None:
     """Send a welcome email after registration."""
-    mailer, suppress = _get_mailer()
+    suppress = _suppressed()
     dashboard_url = f"{FRONTEND_URL}/generate"
     name = full_name.split()[0] if full_name else "there"
 
@@ -137,24 +199,17 @@ async def send_welcome_email(to_email: str, full_name: str = "") -> None:
     </div>
     """
 
-    message = MessageSchema(
-        subject="Welcome to AI Shorts Generator 🎬",
-        recipients=[to_email],
-        body=html,
-        subtype=MessageType.html,
-    )
-
     try:
-        await mailer.send_message(message)
+        await _deliver("Welcome to AI Shorts Generator 🎬", to_email, html)
         logger.info("Welcome email sent")
-    except Exception:
+    except Exception as exc:
         # Don't block registration if welcome email fails
-        logger.error("Failed to send welcome email")
+        logger.error("Failed to send welcome email: %s", _describe(exc))
 
 
 async def send_confirmation_email(to_email: str, confirmation_token: str) -> None:
     """Send an email confirmation link to verify the user's email."""
-    mailer, suppress = _get_mailer()
+    suppress = _suppressed()
     confirmation_url = f"{FRONTEND_URL}/confirm-email?token={confirmation_token}"
 
     if suppress:
@@ -183,16 +238,9 @@ async def send_confirmation_email(to_email: str, confirmation_token: str) -> Non
     </div>
     """
 
-    message = MessageSchema(
-        subject="Confirm your AI Shorts email",
-        recipients=[to_email],
-        body=html,
-        subtype=MessageType.html,
-    )
-
     try:
-        await mailer.send_message(message)
+        await _deliver("Confirm your AI Shorts email", to_email, html)
         logger.info("Confirmation email sent")
-    except Exception:
-        logger.error("Failed to send confirmation email")
+    except Exception as exc:
+        logger.error("Failed to send confirmation email: %s", _describe(exc))
         raise

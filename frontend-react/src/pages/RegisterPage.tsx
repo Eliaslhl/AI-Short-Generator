@@ -46,7 +46,14 @@ export default function RegisterPage() {
       }
     } catch (err) {
       const axiosErr = err as AxiosError<{ detail: string }>
-      setError(axiosErr.response?.data?.detail ?? "Erreur lors de l'inscription.")
+      const detail = axiosErr.response?.data?.detail ?? "Erreur lors de l'inscription."
+      // An unconfirmed account also lands here: point to the login page, which
+      // offers to resend the confirmation email.
+      setError(
+        /already registered/i.test(detail)
+          ? 'Un compte existe déjà avec cet e-mail. Connectez-vous — si vous ne l’avez jamais confirmé, la page de connexion vous proposera de renvoyer l’e-mail de confirmation.'
+          : detail,
+      )
     } finally {
       setLoading(false)
     }

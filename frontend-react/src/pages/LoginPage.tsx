@@ -13,6 +13,10 @@ export default function LoginPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [loginAttempted, setLoginAttempted] = useState(false)
+  // Set when the backend refuses login because the email was never confirmed
+  // (403 "Email not confirmed"): offer to resend the confirmation link.
+  const [needsConfirmation, setNeedsConfirmation] = useState(false)
+  const [resendState, setResendState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle')
   const { login } = useAuth()
   const navigate = useNavigate()
 
@@ -34,6 +38,8 @@ export default function LoginPage() {
   const handleSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault()
     setError('')
+    setNeedsConfirmation(false)
+    setResendState('idle')
     setLoading(true)
     setLoginAttempted(true)
     try {
@@ -45,9 +51,20 @@ export default function LoginPage() {
       const axiosErr = err as AxiosError<{ detail: string }>
       const msg = axiosErr.response?.data?.detail ?? 'Email or password incorrect.'
       setError(msg)
+      setNeedsConfirmation(axiosErr.response?.status === 403 && /not confirmed/i.test(msg))
       try { localStorage.setItem('login_error', msg) } catch {}
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleResendConfirmation = async (): Promise<void> => {
+    setResendState('sending')
+    try {
+      await authApi.resendConfirmationEmail(email)
+      setResendState('sent')
+    } catch {
+      setResendState('error')
     }
   }
 
@@ -82,6 +99,25 @@ export default function LoginPage() {
                 <AlertTriangle className="w-5 h-5 text-red-400 animate-pulse shrink-0 mt-0.5" />
                 <div className="leading-tight">{error}</div>
               </div>
+              {needsConfirmation && (
+                <div className="mt-3 pl-7">
+                  {resendState === 'sent' ? (
+                    <p className="text-green-400">Confirmation email sent — check your inbox (and spam folder).</p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleResendConfirmation()}
+                      disabled={resendState === 'sending' || !email}
+                      className="rounded-md bg-purple-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-500 disabled:opacity-50"
+                    >
+                      {resendState === 'sending' ? 'Sending…' : 'Resend confirmation email'}
+                    </button>
+                  )}
+                  {resendState === 'error' && (
+                    <p className="mt-2 text-red-300">Could not send the email. Please try again in a minute.</p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
